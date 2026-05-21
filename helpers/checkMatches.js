@@ -8,25 +8,36 @@ const PROJECT_ROOT = path.join(__dirname, "..");
 const MATCHES_DIR = path.join(PROJECT_ROOT, "matches");
 const FILE_PATTERN = /^(?:(\d+)_)?(\d+)\.json$/;
 
-async function loadRichestAddresses() {
-  const pool = getPool();
-  const client = await pool.connect();
-
-  try {
-    const { rows } = await client.query(
-      "SELECT address, balance FROM addresses",
-    );
-    const byAddress = new Map();
-    for (const row of rows) {
-      byAddress.set(row.address.toLowerCase(), Number(row.balance));
-    }
-
-    console.log(`Loaded ${byAddress.size} addresses from database`);
-    return byAddress;
-  } finally {
-    client.release();
-    await closePool();
+async function loadRichestAddresses(client) {
+  const { rows } = await client.query("SELECT address, balance FROM addresses");
+  const byAddress = new Map();
+  for (const row of rows) {
+    byAddress.set(row.address.toLowerCase(), Number(row.balance));
   }
+
+  console.log(`Loaded ${byAddress.size} addresses from database`);
+  return byAddress;
+}
+
+async function saveMatchesToDb(client, matches) {
+  const params = [];
+  const placeholders = [];
+
+  for (const m of matches) {
+    const key = m.privateKey ?? m.seed;
+    if (!key) continue;
+    const n = params.length;
+    placeholders.push(`($${n + 1}, $${n + 2}, 0)`);
+    params.push(key, m.address);
+  }
+
+  if (placeholders.length === 0) return 0;
+
+  await client.query(
+    `INSERT INTO matches ("key", address, status) VALUES ${placeholders.join(", ")}`,
+    params,
+  );
+  return placeholders.length;
 }
 
 function listWalletFiles(folder) {
@@ -85,45 +96,55 @@ function checkWalletFile(filePath, richest) {
   return matches;
 }
 
-/** Same logic as check.cjs — scan output/ against DB, write matches/ */
+/** Scan output/ against DB addresses; write matches/ and insert into matches table */
 export async function runWalletCheck({
   walletFolder = path.join(PROJECT_ROOT, "output"),
   matchesDir = MATCHES_DIR,
 } = {}) {
-  const richest = await loadRichestAddresses();
-  const files = listWalletFiles(walletFolder);
+  const pool = getPool();
+  const client = await pool.connect();
 
-  if (files.length === 0) {
-    console.log(`No wallet files found in ${walletFolder}`);
-    return { filesChecked: 0, totalMatches: 0, filesWithMatches: 0 };
-  }
+  try {
+    const richest = await loadRichestAddresses(client);
+    const files = listWalletFiles(walletFolder);
 
-  fs.mkdirSync(matchesDir, { recursive: true });
+    if (files.length === 0) {
+      console.log(`No wallet files found in ${walletFolder}`);
+      return { filesChecked: 0, totalMatches: 0, filesWithMatches: 0 };
+    }
 
-  let totalMatches = 0;
-  let filesWithMatches = 0;
+    fs.mkdirSync(matchesDir, { recursive: true });
 
-  for (const file of files) {
-    const matches = checkWalletFile(file.path, richest);
-    if (matches.length === 0) continue;
+    let totalMatches = 0;
+    let filesWithMatches = 0;
 
-    const outPath = path.join(matchesDir, file.name);
-    fs.writeFileSync(outPath, JSON.stringify(matches, null, 2) + "\n");
+    for (const file of files) {
+      const matches = checkWalletFile(file.path, richest);
+      if (matches.length === 0) continue;
 
-    totalMatches += matches.length;
-    filesWithMatches += 1;
+      const saved = await saveMatchesToDb(client, matches);
+
+      const outPath = path.join(matchesDir, file.name);
+      fs.writeFileSync(outPath, JSON.stringify(matches, null, 2) + "\n");
+
+      totalMatches += matches.length;
+      filesWithMatches += 1;
+      console.log(
+        `${file.name}: ${matches.length} match(es) -> matches/${file.name}, ${saved} row(s) in DB`,
+      );
+    }
+
     console.log(
-      `${file.name}: ${matches.length} match(es) -> matches/${file.name}`,
+      `\nDone. Checked ${files.length} file(s). ${totalMatches} match(es) in ${filesWithMatches} file(s), saved to ${matchesDir} and matches table`,
     );
+
+    return {
+      filesChecked: files.length,
+      totalMatches,
+      filesWithMatches,
+    };
+  } finally {
+    client.release();
+    await closePool();
   }
-
-  console.log(
-    `\nDone. Checked ${files.length} file(s). ${totalMatches} match(es) in ${filesWithMatches} file(s), saved to ${matchesDir}`,
-  );
-
-  return {
-    filesChecked: files.length,
-    totalMatches,
-    filesWithMatches,
-  };
 }
