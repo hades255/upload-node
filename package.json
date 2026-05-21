@@ -1,0 +1,19 @@
+{
+  "name": "crypto-chance-scanner",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "run": "node run.js",
+    "db:import": "node db/import-all.js",
+    "check:dupes": "node check-output-dupes.cjs"
+  },
+  "dependencies": {
+    "bip39": "^3.1.0",
+    "dotenv": "^17.2.3",
+    "ethers": "^6.15.0",
+    "pg": "^8.16.3",
+    "web3": "^4.16.0"
+  }
+}
